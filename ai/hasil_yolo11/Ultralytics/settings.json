@@ -1,0 +1,19 @@
+{
+  "settings_version": "0.0.8",
+  "datasets_dir": "D:\\cadok\\jalas\\datasets",
+  "weights_dir": "weights",
+  "runs_dir": "runs",
+  "uuid": "cb5cc885aa0399f5ed8eb7d222cfa1b70cdf6c1f6d3b5b8031563fe7725d32b6",
+  "sync": true,
+  "api_key": "",
+  "openai_api_key": "",
+  "clearml": true,
+  "comet": true,
+  "dvc": true,
+  "mlflow": true,
+  "raytune": true,
+  "tensorboard": false,
+  "wandb": false,
+  "vscode_msg": true,
+  "openvino_msg": true
+}
