@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Services\SupabaseService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Http;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\MqttClient;
 use Throwable;
@@ -64,6 +65,21 @@ class MqttListenCommand extends Command
     private array $deviceUuidCache = [];
 
     /**
+     * @var array{checked_at: float, ai_online: bool, ai_fire: bool, ai_smoke: bool, ai_status: string}
+     */
+    private array $aiStatusCache = [
+        'checked_at' => 0.0,
+        'ai_online' => false,
+        'ai_fire' => false,
+        'ai_smoke' => false,
+        'ai_status' => 'offline',
+    ];
+
+    private ?string $lastPublishedValidationPayload = null;
+
+    private float $lastPublishedValidationAt = 0.0;
+
+    /**
      * Path to local sensor state JSON file consumed by the web dashboard API.
      */
     public static function stateFilePath(): string
@@ -119,8 +135,8 @@ class MqttListenCommand extends Command
             $mqtt->connect($settings, false);
             $this->info("✓ Berhasil terhubung ke EMQX! Menunggu pesan dari ESP32...");
 
-            $mqtt->subscribe($topic, function (string $receivedTopic, string $message) use ($supabase) {
-                $this->processSensorMessage($receivedTopic, $message, $supabase);
+            $mqtt->subscribe($topic, function (string $receivedTopic, string $message) use ($supabase, $mqtt) {
+                $this->processSensorMessage($receivedTopic, $message, $supabase, $mqtt);
             }, $qos);
 
             if ($statusTopic !== '' && $statusTopic !== $topic) {
@@ -143,7 +159,7 @@ class MqttListenCommand extends Command
     /**
      * Process incoming ESP32 sensor JSON payload.
      */
-    protected function processSensorMessage(string $topic, string $message, SupabaseService $supabase): void
+    protected function processSensorMessage(string $topic, string $message, SupabaseService $supabase, ?MqttClient $mqtt = null): void
     {
         $now = now('Asia/Jakarta');
         $this->line("[" . $now->format('H:i:s') . "] [{$topic}] {$message}");
@@ -171,9 +187,48 @@ class MqttListenCommand extends Command
         $apiDigital = isset($data['api_digital']) ? (int) $data['api_digital'] : null;
 
         $bahayaAsap = (bool) ($data['bahaya_asap'] ?? false);
-        $bahayaApi = (bool) ($data['bahaya_api'] ?? $data['flame_detected'] ?? false);
+        $bahayaApiSensor = (bool) ($data['bahaya_api'] ?? $data['flame_detected'] ?? false);
         $bahayaSuhu = (bool) ($data['bahaya_suhu'] ?? false);
-        $status = strtoupper((string) ($data['status'] ?? (($bahayaAsap || $bahayaApi || $bahayaSuhu) ? 'BAHAYA' : 'AMAN')));
+
+        // Validasi silang deteksi api sensor dengan deteksi kamera AI (YOLO)
+        $aiState = $this->fetchAiCameraStatus();
+        $aiOnline = $aiState['ai_online'];
+        $aiFireDetected = $aiState['ai_fire'];
+        $aiSmokeDetected = $aiState['ai_smoke'];
+
+        if ($bahayaApiSensor) {
+            if ($aiOnline && $aiFireDetected) {
+                $fireValidationStatus = 'CONFIRMED';
+                $bahayaApi = true;
+            } elseif ($aiOnline) {
+                $fireValidationStatus = 'UNCONFIRMED';
+                $bahayaApi = false;
+            } else {
+                $fireValidationStatus = 'AI_OFFLINE';
+                $bahayaApi = false;
+            }
+        } else {
+            $fireValidationStatus = 'SAFE';
+            $bahayaApi = false;
+        }
+
+        // Kirim hasil validasi AI balik ke ESP32 via MQTT agar buzzer hanya menyala jika tervalidasi AI
+        $this->publishAiValidationToEsp32($mqtt, [
+            'fire_confirmed' => $bahayaApi,
+            'sensor_fire' => $bahayaApiSensor,
+            'ai_online' => $aiOnline,
+            'ai_fire' => $aiFireDetected,
+            'ai_smoke' => $aiSmokeDetected,
+            'status' => $fireValidationStatus,
+        ]);
+
+        if ($bahayaAsap || $bahayaApi || $bahayaSuhu) {
+            $status = 'BAHAYA';
+        } elseif ($bahayaApiSensor) {
+            $status = 'WASPADA';
+        } else {
+            $status = 'AMAN';
+        }
 
         $reading = [
             'device' => (string) ($data['device'] ?? 'JALAS-ESP32'),
@@ -185,20 +240,116 @@ class MqttListenCommand extends Command
             'api_digital' => $apiDigital,
             'bahaya_asap' => $bahayaAsap,
             'bahaya_api' => $bahayaApi,
+            'bahaya_api_sensor' => $bahayaApiSensor,
+            'ai_camera_online' => $aiOnline,
+            'ai_fire_detected' => $aiFireDetected,
+            'ai_smoke_detected' => $aiSmokeDetected,
+            'fire_validation_status' => $fireValidationStatus,
             'bahaya_suhu' => $bahayaSuhu,
             'status' => $status,
             'buzzer' => (int) ($data['buzzer'] ?? ($status === 'BAHAYA' ? 1 : 0)),
             'uptime' => isset($data['uptime']) ? (int) $data['uptime'] : null,
-            'risk_score' => $this->calculateRiskScore($suhu, $kelembapan, $asapAnalog, $bahayaAsap, $bahayaApi, $bahayaSuhu),
+            'risk_score' => $this->calculateRiskScore($suhu, $kelembapan, $asapAnalog, $bahayaAsap, $bahayaApi, $bahayaSuhu, $bahayaApiSensor),
             'received_at' => $now->toIso8601String(),
             'received_at_wib' => $now->format('H:i:s') . ' WIB',
         ];
 
         $this->saveLocalSensorState($reading);
-        $this->info("✓ Data sensor diperbarui di cache dashboard ({$reading['device']} | {$reading['status']})");
+        $this->info("✓ Data sensor diperbarui di cache dashboard ({$reading['device']} | {$reading['status']} | Validasi Api AI: {$fireValidationStatus})");
 
         // Optional: forward to Supabase if table/credentials are configured
         $this->persistToSupabase($reading, $data['device_id'] ?? null, $supabase);
+    }
+
+    /**
+     * Fetch current AI camera detection status from Flask API with short 1s cache.
+     *
+     * @return array{ai_online: bool, ai_fire: bool, ai_smoke: bool, ai_status: string}
+     */
+    protected function fetchAiCameraStatus(): array
+    {
+        $now = microtime(true);
+        if (($now - $this->aiStatusCache['checked_at']) < 1.0) {
+            return [
+                'ai_online' => $this->aiStatusCache['ai_online'],
+                'ai_fire' => $this->aiStatusCache['ai_fire'],
+                'ai_smoke' => $this->aiStatusCache['ai_smoke'],
+                'ai_status' => $this->aiStatusCache['ai_status'],
+            ];
+        }
+
+        $baseUrl = rtrim((string) config('mqtt.ai_api_url', 'http://127.0.0.1:5000'), '/');
+        $result = [
+            'ai_online' => false,
+            'ai_fire' => false,
+            'ai_smoke' => false,
+            'ai_status' => 'offline',
+        ];
+
+        try {
+            $response = Http::timeout(1.5)->get($baseUrl . '/api/stream/status');
+            if ($response->successful()) {
+                $body = $response->json();
+                if (is_array($body)) {
+                    $running = (bool) ($body['running'] ?? false);
+                    $aiStatus = strtolower((string) ($body['status'] ?? 'offline'));
+                    $fireCount = (int) ($body['summary']['fire'] ?? 0);
+                    $smokeCount = (int) ($body['summary']['smoke'] ?? 0);
+
+                    $result = [
+                        'ai_online' => $running,
+                        'ai_fire' => $running && ($aiStatus === 'fire' || $fireCount > 0),
+                        'ai_smoke' => $running && ($aiStatus === 'smoke' || $smokeCount > 0),
+                        'ai_status' => $aiStatus,
+                    ];
+                }
+            }
+        } catch (Throwable) {
+            // Flask AI server offline/unreachable -> ai_online stays false
+        }
+
+        $this->aiStatusCache = array_merge(['checked_at' => $now], $result);
+
+        return $result;
+    }
+
+    /**
+     * Publish AI validation result back to ESP32 over MQTT.
+     *
+     * @param array<string, mixed> $validation
+     */
+    protected function publishAiValidationToEsp32(?MqttClient $mqtt, array $validation): void
+    {
+        if ($mqtt === null) {
+            return;
+        }
+
+        $topic = (string) config('mqtt.ai_validation_topic', 'jalas/ai/validation');
+        if ($topic === '') {
+            return;
+        }
+
+        $payload = json_encode($validation);
+        if ($payload === false) {
+            return;
+        }
+
+        $now = microtime(true);
+        // Publish segera jika state berubah, atau heartbeat setiap 3 detik selama sensor api terpicu
+        $shouldPublish = $payload !== $this->lastPublishedValidationPayload
+            || (!empty($validation['sensor_fire']) && ($now - $this->lastPublishedValidationAt) >= 3.0);
+
+        if (!$shouldPublish) {
+            return;
+        }
+
+        try {
+            $mqtt->publish($topic, $payload, (int) config('mqtt.qos', 0));
+            $this->lastPublishedValidationPayload = $payload;
+            $this->lastPublishedValidationAt = $now;
+        } catch (Throwable $e) {
+            $this->warn("Gagal mengirim validasi AI ke MQTT [{$topic}]: " . $e->getMessage());
+        }
     }
 
     /**
@@ -234,7 +385,8 @@ class MqttListenCommand extends Command
         ?int $asapAnalog,
         bool $bahayaAsap,
         bool $bahayaApi,
-        bool $bahayaSuhu
+        bool $bahayaSuhu,
+        bool $bahayaApiSensor = false
     ): int {
         if ($bahayaApi) {
             return 95;
@@ -267,6 +419,11 @@ class MqttListenCommand extends Command
         if ($asapAnalog !== null) {
             // ESP32 ADC 12-bit (0-4095)
             $score += min(40, (int) round(($asapAnalog / 4095) * 40));
+        }
+
+        // Sensor IR api terpicu tetapi belum dikonfirmasi kamera AI -> naikkan ke level SEDANG (waspada)
+        if ($bahayaApiSensor && !$bahayaApi) {
+            $score = max($score, 55);
         }
 
         if ($bahayaAsap) {
@@ -315,7 +472,7 @@ class MqttListenCommand extends Command
         if ($reading['status'] === 'BAHAYA') {
             $reasons = [];
             if ($reading['bahaya_api']) {
-                $reasons[] = 'Nyala api terdeteksi (IR Flame)';
+                $reasons[] = 'Nyala api terkonfirmasi (Sensor IR + Kamera AI)';
             }
             if ($reading['bahaya_asap']) {
                 $reasons[] = "Asap/gas tinggi ({$reading['asap_analog']} ADC)";
@@ -523,7 +680,7 @@ class MqttListenCommand extends Command
             'flame' => [
                 'active' => !empty($reading['bahaya_api']),
                 'severity' => 'critical',
-                'message' => 'Sensor mendeteksi nyala api langsung di area pemantauan!',
+                'message' => 'Nyala api terkonfirmasi oleh Sensor IR dan Kamera AI di area pemantauan!',
             ],
             'gas_smoke' => [
                 'active' => !empty($reading['bahaya_asap']),

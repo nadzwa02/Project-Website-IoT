@@ -188,21 +188,31 @@ function updateActivityAlerts(latest, isOnline, alerts) {
 
     if (latest) {
         const isDanger = latest.status === 'BAHAYA';
+        const isWarning = latest.status === 'WASPADA';
         if (icon) {
-            icon.className = `activity-icon ${isDanger ? 'activity-icon-red' : isOnline ? 'activity-icon-green' : 'activity-icon-amber'}`;
-            icon.textContent = isDanger ? '!' : isOnline ? '✓' : '!';
+            icon.className = `activity-icon ${isDanger ? 'activity-icon-red' : isWarning ? 'activity-icon-amber' : isOnline ? 'activity-icon-green' : 'activity-icon-amber'}`;
+            icon.textContent = isDanger || isWarning ? '!' : isOnline ? '✓' : '!';
         }
         if (title) {
             title.textContent = isDanger
                 ? `BAHAYA TERDETEKSI (${latest.device})`
-                : isOnline
-                    ? `Telemetri ${latest.device} aktif`
-                    : `Koneksi ${latest.device} terputus (>30 dtk)`;
+                : isWarning
+                    ? `WASPADA — MENUNGGU VALIDASI AI (${latest.device})`
+                    : isOnline
+                        ? `Telemetri ${latest.device} aktif`
+                        : `Koneksi ${latest.device} terputus (>30 dtk)`;
         }
         if (desc) {
             const tempText = latest.suhu !== null ? `${latest.suhu} °C` : '-- °C';
             const humText = latest.kelembapan !== null ? `${latest.kelembapan}%` : '--%';
-            desc.textContent = `Suhu ${tempText}, Kelembapan ${humText}, Asap ${latest.asap_analog ?? '--'} ADC, Api ${latest.bahaya_api ? 'TERDETEKSI' : 'Aman'}.`;
+            const flameText = latest.bahaya_api
+                ? 'TERKONFIRMASI (Sensor + AI)'
+                : latest.bahaya_api_sensor
+                    ? (latest.fire_validation_status === 'AI_OFFLINE'
+                        ? 'Sensor terpicu (Kamera AI offline)'
+                        : 'Sensor terpicu (belum divalidasi AI)')
+                    : 'Aman';
+            desc.textContent = `Suhu ${tempText}, Kelembapan ${humText}, Asap ${latest.asap_analog ?? '--'} ADC, Api ${flameText}.`;
         }
         if (time) {
             time.textContent = latest.received_at_wib || 'BARU SAJA';
@@ -250,6 +260,8 @@ function applySensorState(payload) {
     }
 
     const isDanger = latest.status === 'BAHAYA';
+    const isWarning = latest.status === 'WASPADA';
+    const validationStatus = latest.fire_validation_status || (latest.bahaya_api ? 'CONFIRMED' : 'SAFE');
     const updatedLabel = latest.received_at_wib || 'Baru saja';
 
     // 1. Nav System Status & System Banner
@@ -259,6 +271,8 @@ function applySensorState(payload) {
         if (isDanger) {
             navSystem.classList.add('is-danger');
             navSystem.innerHTML = '<span></span> BAHAYA TERDETEKSI';
+        } else if (isWarning) {
+            navSystem.innerHTML = '<span></span> WASPADA (VALIDASI AI)';
         } else if (isOnline) {
             navSystem.innerHTML = '<span></span> SENSOR ONLINE';
         } else {
@@ -276,24 +290,30 @@ function applySensorState(payload) {
         banner.classList.remove('is-safe', 'is-danger');
         if (isDanger) {
             banner.classList.add('is-danger');
-        } else if (isOnline) {
+        } else if (isOnline && !isWarning) {
             banner.classList.add('is-safe');
         }
     }
     if (bannerTitle) {
         bannerTitle.textContent = isDanger
             ? `PERINGATAN: BAHAYA KEBAKARAN TERDETEKSI (${latest.device})`
-            : isOnline
-                ? `PEMANTAUAN AKTIF — KONDISI AMAN (${latest.device})`
-                : `PERANGKAT OFFLINE — DATA TERAKHIR (${latest.device})`;
+            : isWarning
+                ? `WASPADA: SENSOR API TERPICU — MENUNGGU VALIDASI AI (${latest.device})`
+                : isOnline
+                    ? `PEMANTAUAN AKTIF — KONDISI AMAN (${latest.device})`
+                    : `PERANGKAT OFFLINE — DATA TERAKHIR (${latest.device})`;
     }
     if (bannerDesc) {
         bannerDesc.textContent = isDanger
-            ? `Sensor mendeteksi anomali! Api: ${latest.bahaya_api ? 'YA' : 'Tidak'}, Asap: ${latest.bahaya_asap ? 'TINGGI' : 'Normal'}, Suhu: ${latest.bahaya_suhu ? 'PANAS' : 'Normal'} · Buzzer: ${latest.buzzer ? 'ON' : 'OFF'}.`
-            : `Pembaruan terakhir pada ${updatedLabel} · Uptime ESP32: ${latest.uptime ?? 0} detik.`;
+            ? `Anomali terkonfirmasi! Api: ${latest.bahaya_api ? 'YA (Tervalidasi AI)' : 'Tidak'}, Asap: ${latest.bahaya_asap ? 'TINGGI' : 'Normal'}, Suhu: ${latest.bahaya_suhu ? 'PANAS' : 'Normal'} · Buzzer: ${latest.buzzer ? 'ON' : 'OFF'}.`
+            : isWarning
+                ? (validationStatus === 'AI_OFFLINE'
+                    ? 'Sensor IR mendeteksi indikasi api, namun Kamera AI sedang offline. Aktifkan kamera untuk validasi.'
+                    : 'Sensor IR mendeteksi indikasi api, tetapi Kamera AI tidak mendeteksi nyala api (alarm ditahan untuk mencegah false alarm).')
+                : `Pembaruan terakhir pada ${updatedLabel} · Uptime ESP32: ${latest.uptime ?? 0} detik.`;
     }
     if (bannerStatus) {
-        bannerStatus.innerHTML = `<span></span> ${isDanger ? 'BAHAYA' : isOnline ? 'AMAN' : 'OFFLINE'}`;
+        bannerStatus.innerHTML = `<span></span> ${isDanger ? 'BAHAYA' : isWarning ? 'WASPADA' : isOnline ? 'AMAN' : 'OFFLINE'}`;
     }
 
     // 2. Stat Cards
@@ -340,7 +360,11 @@ function applySensorState(payload) {
     setFootStatus(
         riskFoot,
         riskLevel === 'TINGGI' ? 'status-dot-red' : riskLevel === 'SEDANG' ? '' : 'status-dot-green',
-        latest.bahaya_api ? 'Nyala api terdeteksi (IR Flame)!' : `Skor ${score}/100 · Buzzer ${latest.buzzer ? 'ON' : 'OFF'}`
+        latest.bahaya_api
+            ? 'Api terkonfirmasi (Sensor IR + AI)!'
+            : latest.bahaya_api_sensor
+                ? (validationStatus === 'AI_OFFLINE' ? 'Sensor api aktif · Kamera AI offline' : 'Sensor api aktif · Belum divalidasi AI')
+                : `Skor ${score}/100 · Buzzer ${latest.buzzer ? 'ON' : 'OFF'}`
     );
 
     // 3. Telemetry Table
@@ -377,11 +401,22 @@ function applySensorState(payload) {
         isOnline
     );
 
+    const flameBadgeText = latest.bahaya_api
+        ? 'API TERKONFIRMASI'
+        : latest.bahaya_api_sensor
+            ? (validationStatus === 'AI_OFFLINE' ? 'AI OFFLINE' : 'MENUNGGU AI')
+            : 'AMAN';
+    const flameBadgeClass = latest.bahaya_api
+        ? 'badge-danger'
+        : latest.bahaya_api_sensor
+            ? 'badge-pending'
+            : 'badge-safe';
+
     updateRow(
         'row-flame',
         `${latest.api_analog ?? '--'} <small>ADC</small>`,
-        latest.bahaya_api ? 'API TERDETEKSI' : 'AMAN',
-        latest.bahaya_api ? 'badge-danger' : 'badge-safe',
+        flameBadgeText,
+        flameBadgeClass,
         updatedLabel,
         isOnline
     );

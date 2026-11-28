@@ -109,6 +109,60 @@ function isValidHotspotFeature(feature) {
         && coordinates[1] <= 90;
 }
 
+function getHotspotConfidenceStyle(properties) {
+    const rawLevel = String(properties?.confidence_level ?? '').trim().toLowerCase();
+    const rawConf = properties?.confidence;
+    const rawConfStr = String(rawConf ?? '').trim().toLowerCase();
+    const numericConf = Number(rawConf);
+
+    let level = 'medium';
+
+    if (
+        rawLevel === 'high' || rawLevel === 'tinggi' || rawLevel === 'h'
+        || rawConfStr === 'high' || rawConfStr === 'tinggi' || rawConfStr === 'h'
+        || numericConf === 9 || (Number.isFinite(numericConf) && numericConf >= 80)
+    ) {
+        level = 'high';
+    } else if (
+        rawLevel === 'low' || rawLevel === 'rendah' || rawLevel === 'l'
+        || rawConfStr === 'low' || rawConfStr === 'rendah' || rawConfStr === 'l'
+        || numericConf === 7 || (Number.isFinite(numericConf) && numericConf > 0 && numericConf < 30 && numericConf !== 8 && numericConf !== 9)
+    ) {
+        level = 'low';
+    } else if (
+        rawLevel === 'medium' || rawLevel === 'sedang' || rawLevel === 'nominal' || rawLevel === 'n' || rawLevel === 'm'
+        || rawConfStr === 'medium' || rawConfStr === 'sedang' || rawConfStr === 'nominal' || rawConfStr === 'n' || rawConfStr === 'm'
+        || numericConf === 8 || (Number.isFinite(numericConf) && numericConf >= 30 && numericConf < 80)
+    ) {
+        level = 'medium';
+    }
+
+    if (level === 'high') {
+        return {
+            level: 'high',
+            label: 'Tinggi (High)',
+            color: '#991b1b',
+            fillColor: '#dc2626',
+        };
+    }
+
+    if (level === 'low') {
+        return {
+            level: 'low',
+            label: 'Rendah (Low)',
+            color: '#15803d',
+            fillColor: '#22c55e',
+        };
+    }
+
+    return {
+        level: 'medium',
+        label: 'Sedang (Medium)',
+        color: '#a16207',
+        fillColor: '#facc15',
+    };
+}
+
 function createHotspotPopup(properties) {
     const content = document.createElement('div');
     const title = document.createElement('strong');
@@ -188,21 +242,43 @@ function initializeHotspotMap() {
             }
 
             const features = featureCollection.features.filter(isValidHotspotFeature);
+            const counts = { high: 0, medium: 0, low: 0 };
+
             const hotspots = window.L.geoJSON({
                 type: 'FeatureCollection',
                 features,
             }, {
-                pointToLayer: (_feature, latLng) => window.L.circleMarker(latLng, {
-                    radius: 6,
-                    color: '#8f211b',
-                    weight: 1.5,
-                    fillColor: '#c4332b',
-                    fillOpacity: 0.9,
-                }),
+                pointToLayer: (feature, latLng) => {
+                    const style = getHotspotConfidenceStyle(feature?.properties);
+                    counts[style.level] += 1;
+
+                    return window.L.circleMarker(latLng, {
+                        radius: 6,
+                        color: style.color,
+                        weight: 1.5,
+                        fillColor: style.fillColor,
+                        fillOpacity: 0.9,
+                    });
+                },
                 onEachFeature: (feature, layer) => {
                     layer.bindPopup(createHotspotPopup(feature.properties));
                 },
             }).addTo(map);
+
+            // Tambahkan legenda warna tingkat confidence seperti SIPONGI
+            const legend = window.L.control({ position: 'bottomleft' });
+            legend.onAdd = () => {
+                const div = window.L.DomUtil.create('div');
+                div.style.cssText = 'background:rgba(255,255,255,0.92);padding:6px 9px;border-radius:8px;font-size:11px;line-height:1.5;color:#1e293b;box-shadow:0 2px 6px rgba(15,23,42,0.18);border:1px solid rgba(148,163,184,0.35);';
+                div.innerHTML = [
+                    '<div style="font-weight:700;margin-bottom:3px;">Confidence SIPONGI</div>',
+                    '<div><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:#dc2626;border:1px solid #991b1b;margin-right:6px;"></span>Tinggi (High)</div>',
+                    '<div><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:#facc15;border:1px solid #a16207;margin-right:6px;"></span>Sedang (Medium)</div>',
+                    '<div><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:#22c55e;border:1px solid #15803d;margin-right:6px;"></span>Rendah (Low)</div>',
+                ].join('');
+                return div;
+            };
+            legend.addTo(map);
 
             countElement.textContent = `${new Intl.NumberFormat('id-ID').format(features.length)} HOTSPOT`;
 
@@ -213,7 +289,7 @@ function initializeHotspotMap() {
             }
 
             statusElement.hidden = true;
-            summaryElement.textContent = `${new Intl.NumberFormat('id-ID').format(features.length)} hotspot dari SIPONGI`;
+            summaryElement.textContent = `${new Intl.NumberFormat('id-ID').format(features.length)} hotspot SIPONGI · Tinggi: ${counts.high}, Sedang: ${counts.medium}, Rendah: ${counts.low}`;
 
             const bounds = hotspots.getBounds();
 

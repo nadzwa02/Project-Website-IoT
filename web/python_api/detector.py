@@ -5,7 +5,9 @@ from ultralytics import YOLO
 
 
 BASE_DIR = Path(__file__).resolve().parent
-MODEL_PATH = BASE_DIR / "models" / "fire-smoke-y11n.pt"
+MODEL_PATH = BASE_DIR / "models" / "best.pt"
+if not MODEL_PATH.exists():
+    MODEL_PATH = BASE_DIR / "models" / "fire-smoke-y11n.pt"
 
 
 class JalasDetector:
@@ -31,14 +33,14 @@ class JalasDetector:
 
         # Warm-up model agar inferensi pertama tidak lag/stuttering
         print("Menjalankan warm-up model...")
-        dummy = np.zeros((320, 320, 3), dtype=np.uint8)
-        self.model.predict(source=dummy, imgsz=320, device=self.device, verbose=False)
+        dummy = np.zeros((640, 640, 3), dtype=np.uint8)
+        self.model.predict(source=dummy, imgsz=640, device=self.device, verbose=False)
         print("Warm-up selesai. Siap melakukan deteksi real-time.")
         print("===================================")
 
-    def predict(self, image, confidence=0.25, imgsz=320):
+    def predict(self, image, confidence=0.25, imgsz=640):
 
-        # Gunakan imgsz 320 untuk inferensi CPU yang optimal dan responsif
+        # Gunakan imgsz 640 sesuai ukuran training YOLO11 agar akurasi sama dengan live_v11.py
         results = self.model.predict(
             source=image,
             conf=confidence,

@@ -14,6 +14,7 @@ from flask import Flask, Response, jsonify, request
 from flask_cors import CORS
 
 from detector import JalasDetector
+from supabase_logger import SupabaseCameraLogger
 
 
 def _load_env_file() -> None:
@@ -66,6 +67,7 @@ CORS(
 
 # Load model SATU KALI ketika Flask dijalankan
 detector = JalasDetector()
+supabase_logger = SupabaseCameraLogger()
 
 
 class SharedLiveStream:
@@ -74,15 +76,16 @@ class SharedLiveStream:
     dengan smoothing persistence agar bounding box stabil dan tidak flickering/hilang-timbul.
     """
 
-    def __init__(self, model_detector: JalasDetector):
+    def __init__(self, model_detector: JalasDetector, logger: SupabaseCameraLogger):
         self.detector = model_detector
+        self.supabase_logger = logger
         self.lock = threading.Lock()
         self.frame_cond = threading.Condition(self.lock)
 
         self.running = False
         self.camera_index = 0
-        self.confidence = 0.30  # Diturunkan dari 0.30 agar api kecil/bergoyang tetap terdeteksi
-        self.imgsz = 320        # 320x320 optimal untuk inferensi cepat (~30ms) tanpa lag pada CPU
+        self.confidence = 0.25  # Disamakan dengan CONF_THRESHOLD di live_v11.py
+        self.imgsz = 640        # Disamakan dengan IMAGE_SIZE=640 di live_v11.py untuk akurasi optimal
 
         self.cap = None
         self.raw_frame = None
@@ -111,8 +114,8 @@ class SharedLiveStream:
 
         if backend == cv2.CAP_DSHOW:
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
         cap.set(cv2.CAP_PROP_FPS, 30)
 
         valid_frame = None
@@ -187,7 +190,7 @@ class SharedLiveStream:
             self.updated_at = datetime.now().strftime("%H:%M:%S")
 
             annotated = self._draw_boxes(first_frame.copy(), [])
-            ok, buf = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+            ok, buf = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
             if ok:
                 self.jpeg_bytes = buf.tobytes()
                 self.frame_id += 1
@@ -197,12 +200,19 @@ class SharedLiveStream:
         self._capture_thread.start()
         self._infer_thread.start()
 
+        self.supabase_logger.set_camera_status(camera_index, "online")
+
         return True, f"Live stream Kamera {camera_index} aktif"
 
     def stop(self):
         with self.lock:
+            was_running = self.running
+            prev_camera_index = self.camera_index
             self.running = False
             self.frame_cond.notify_all()
+
+        if was_running:
+            self.supabase_logger.set_camera_status(prev_camera_index, "offline")
 
         if self._capture_thread and self._capture_thread.is_alive():
             self._capture_thread.join(timeout=1.5)
@@ -273,7 +283,7 @@ class SharedLiveStream:
                 current_detections = list(self.detections)
 
             annotated = self._draw_boxes(frame, current_detections)
-            ok, buf = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+            ok, buf = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
             if ok:
                 with self.frame_cond:
                     self.jpeg_bytes = buf.tobytes()
@@ -303,6 +313,7 @@ class SharedLiveStream:
                         # Ada api/asap terdeteksi -> simpan langsung & reset counter
                         self.detections = detections
                         self.missed_detection_count = 0
+                        self.supabase_logger.log_detections(self.camera_index, detections)
                     else:
                         # Jika frame ini tidak mendeteksi (misal karena api bergoyang/berkedip),
                         # tahan bounding box sebelumnya selama beberapa frame agar tidak hilang-timbul
@@ -342,6 +353,7 @@ class SharedLiveStream:
                 "detections": list(self.detections),
                 "updated_at": self.updated_at,
                 "error": self.error_message,
+                "supabase": self.supabase_logger.get_info(),
             }
 
     def generate_mjpeg(self):
@@ -363,7 +375,7 @@ class SharedLiveStream:
             )
 
 
-stream_manager = SharedLiveStream(detector)
+stream_manager = SharedLiveStream(detector, supabase_logger)
 
 
 @app.route("/", methods=["GET"])
@@ -455,13 +467,16 @@ def predict():
             "message": "Image tidak dapat dibaca",
         }), 400
 
-    confidence = request.form.get("confidence", default=0.20, type=float)
-    imgsz = request.form.get("imgsz", default=320, type=int)
+    confidence = request.form.get("confidence", default=0.25, type=float)
+    imgsz = request.form.get("imgsz", default=640, type=int)
 
     detections = detector.predict(image=image, confidence=confidence, imgsz=imgsz)
 
-    fire_count = sum(1 for d in detections if d["class_name"] == "fire")
-    smoke_count = sum(1 for d in detections if d["class_name"] == "smoke")
+    if detections:
+        supabase_logger.log_detections(0, detections)
+
+    fire_count = sum(1 for d in detections if "fire" in str(d["class_name"]).lower())
+    smoke_count = sum(1 for d in detections if "smoke" in str(d["class_name"]).lower())
 
     if fire_count > 0:
         status = "fire"
