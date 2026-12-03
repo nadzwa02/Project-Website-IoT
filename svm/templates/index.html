@@ -1,0 +1,586 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#122e20">
+    <title>JALAS | Dashboard Preprocessing SVM</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<div class="dashboard-shell">
+    <header class="topbar">
+        <a class="brand" href="#ringkasan">
+            <span class="brand-mark" aria-hidden="true">J</span>
+            <span>
+                <strong>JALAS<span class="brand-period">.</span></strong>
+                <small>Laboratorium Preprocessing &amp; Fitur SVM</small>
+            </span>
+        </a>
+        <div class="topbar-meta">
+            <span class="live-indicator"><span></span> SVM VISUALIZER</span>
+            <div class="topbar-clock">
+                <span class="topbar-date" id="clock-date"></span>
+                <span class="topbar-time" id="clock-time"></span>
+            </div>
+        </div>
+    </header>
+
+    <nav class="primary-nav" aria-label="Navigasi SVM">
+        <a class="nav-link is-active" href="#ringkasan">Ringkasan</a>
+        <a class="nav-link" href="#live">Live Deteksi</a>
+        <a class="nav-link" href="#upload">Upload &amp; Uji</a>
+        <a class="nav-link" href="#tahap-fitur">Tahap 1: Ekstraksi Fitur SVM</a>
+        <a class="nav-link" href="#tahap-lokalisasi">Tahap 2: Lokalisasi HSV &amp; Kontur</a>
+        <a class="nav-link" href="#hasil">Hasil &amp; Kandidat</a>
+        <span class="nav-spacer"></span>
+        <span class="nav-system" id="model-pill">
+            <span></span>
+            {{ 'MODEL SVM AKTIF (fire_svm.joblib)' if model_loaded else 'MODE PREVIEW PREPROCESSING' }}
+        </span>
+    </nav>
+
+    <main class="dashboard" id="ringkasan">
+        <section class="page-heading">
+            <div>
+                <p class="eyebrow">VISUALISASI PIPELINE COMPUTER VISION</p>
+                <h1>Tahapan Preprocessing Citra untuk SVM</h1>
+                <p class="heading-copy">
+                    Unggah gambar atau gunakan gambar simulasi untuk melihat setiap tahap pengolahan citra—mulai dari
+                    resize, grayscale, HOG, histogram HSV, segmentasi warna api/asap, morfologi, deteksi tepi Canny,
+                    hingga kontur dan verifikasi SVM.
+                </p>
+            </div>
+            <div class="heading-location">
+                <span class="location-icon" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+                </span>
+                <span>
+                    <strong>MODUL TERISOLASI</strong>
+                    <small>Folder <code>svm/</code> · Port 5050</small>
+                </span>
+            </div>
+        </section>
+
+        <section class="system-banner {{ '' if model_loaded else 'is-warn' }}" id="status-banner">
+            <span class="banner-icon">i</span>
+            <div class="banner-copy">
+                <strong id="banner-title">
+                    {{ 'MODEL SVM SIAP MEMVERIFIKASI KANDIDAT' if model_loaded else 'MODE VISUALISASI PREPROCESSING (fire_svm.joblib BELUM TERSEDIA)' }}
+                </strong>
+                <span id="banner-desc">
+                    {{ 'Seluruh tahap preprocessing HOG+HSV, segmentasi HSV, morfologi, Canny, dan prediksi SVM aktif.' if model_loaded else 'Seluruh tahap preprocessing tetap berjalan penuh. Jalankan train.py untuk mengaktifkan skor verifikasi SVM.' }}
+                </span>
+            </div>
+            <span class="banner-status" id="banner-status">SIAP</span>
+        </section>
+
+        <section class="stats-grid">
+            <article class="stat-card">
+                <div class="stat-heading"><span class="stat-icon">1</span><span>UKURAN INPUT &amp; RESIZE</span></div>
+                <p class="stat-value" id="stat-size">--<span>px</span></p>
+                <p class="stat-foot"><span class="status-dot"></span> <span id="stat-orig">Menunggu gambar</span></p>
+            </article>
+            <article class="stat-card">
+                <div class="stat-heading"><span class="stat-icon">2</span><span>DIMENSI FITUR HOG</span></div>
+                <p class="stat-value" id="stat-hog">1764<span>fitur</span></p>
+                <p class="stat-foot"><span class="status-dot"></span> 9 orientasi · 16×16 cell · 2×2 block</p>
+            </article>
+            <article class="stat-card">
+                <div class="stat-heading"><span class="stat-icon">3</span><span>HISTOGRAM HSV + TOTAL</span></div>
+                <p class="stat-value" id="stat-total">2276<span>fitur</span></p>
+                <p class="stat-foot"><span class="status-dot"></span> 512 bin HSV (8×8×8) + 1764 HOG</p>
+            </article>
+            <article class="stat-card">
+                <div class="stat-heading"><span class="stat-icon">4</span><span>HASIL ANALISIS</span></div>
+                <p class="stat-value" id="stat-result">--</p>
+                <p class="stat-foot"><span class="status-dot" id="stat-dot"></span> <span id="stat-time">Waktu proses: -- ms</span></p>
+            </article>
+        </section>
+
+        <!-- LIVE DETEKSI KAMERA -->
+        <section class="panel" id="live">
+            <div class="panel-heading">
+                <div>
+                    <p class="eyebrow">PEMANTAUAN KAMERA REAL-TIME</p>
+                    <h2>Live Deteksi Api &amp; Asap (SVM + HSV)</h2>
+                </div>
+                <span class="panel-tag" id="live-badge">OFFLINE</span>
+            </div>
+
+            <div class="live-toolbar">
+                <select class="select-input" id="live-camera-select" aria-label="Pilih Kamera">
+                    <option value="0">Kamera 0 (Utama / USB)</option>
+                    <option value="1">Kamera 1 (Sekunder)</option>
+                </select>
+                <select class="select-input" id="live-view-select" aria-label="Mode Tampilan Live">
+                    <option value="result">Tampilan: Bounding Box Akhir</option>
+                    <option value="overlay">Tampilan: Canny Edge + Overlay Mask</option>
+                    <option value="fire_mask">Tampilan: Mask Api HSV</option>
+                    <option value="smoke_mask">Tampilan: Mask Asap HSV</option>
+                    <option value="segmented">Tampilan: Kontur Tersegmentasi</option>
+                </select>
+                <button class="btn btn-primary" type="button" id="btn-live-start">Mulai Live</button>
+                <button class="btn btn-danger" type="button" id="btn-live-stop" disabled>Hentikan</button>
+                <button class="btn btn-secondary" type="button" id="btn-live-snapshot" disabled>Tangkap ke 11 Tahap</button>
+            </div>
+
+            <div class="live-stage" id="live-stage">
+                <img id="live-feed" alt="Live stream deteksi SVM">
+                <div class="live-placeholder" id="live-placeholder">
+                    <strong>Kamera Live Belum Aktif</strong>
+                    <span>Klik "Mulai Live" untuk menjalankan deteksi webcam real-time dan melihat mask preprocessing langsung.</span>
+                </div>
+            </div>
+
+            <div class="live-meta-bar">
+                <span id="live-info-text">Status: OFFLINE · FPS: 0</span>
+                <span id="live-counts-text">Api: 0 · Asap: 0</span>
+            </div>
+        </section>
+
+        <!-- UPLOAD & KONTROL -->
+        <section class="panel" id="upload">
+            <div class="panel-heading">
+                <div>
+                    <p class="eyebrow">INPUT CITRA</p>
+                    <h2>Pilih Gambar untuk Dianalisis</h2>
+                </div>
+                <span class="panel-tag" id="active-filename">BELUM ADA GAMBAR</span>
+            </div>
+            <div class="upload-bar">
+                <label class="dropzone" id="dropzone" for="file-input">
+                    <strong>Klik untuk pilih gambar atau tarik file ke sini</strong>
+                    <span>Format didukung: JPG, PNG, BMP, WEBP</span>
+                    <input type="file" id="file-input" accept="image/*" hidden>
+                </label>
+                <div class="controls-box">
+                    <div class="control-row">
+                        <label for="conf-range">Confidence SVM</label>
+                        <input type="range" id="conf-range" min="0.1" max="0.95" step="0.05" value="0.50">
+                        <span class="control-val" id="conf-val">0.50</span>
+                    </div>
+                    <div class="btn-group">
+                        <button class="btn btn-primary" type="button" id="btn-sample">Muat Gambar Contoh</button>
+                        <button class="btn btn-secondary" type="button" id="btn-rerun">Proses Ulang</button>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- TAHAP 1: EKSTRAKSI FITUR KLASIFIKASI SVM -->
+        <section class="panel" id="tahap-fitur">
+            <div class="panel-heading">
+                <div>
+                    <p class="eyebrow">TAHAP 1 · FEATURES.PY &amp; TRAIN.PY</p>
+                    <h2>Preprocessing Citra Menjadi Vektor Fitur SVM (2.276 Dimensi)</h2>
+                </div>
+                <span class="panel-tag">BGR → RESIZE → GRAY/HOG + HSV HIST</span>
+            </div>
+
+            <div class="stages-grid">
+                <article class="stage-card">
+                    <div class="stage-head">
+                        <span class="stage-step"><span class="step-num">01</span> Gambar Asli (Original)</span>
+                        <span class="stage-chip" id="chip-orig">INPUT</span>
+                    </div>
+                    <div class="stage-media"><img id="img-original" alt="Gambar asli"></div>
+                    <div class="stage-body">Citra mentah yang dibaca OpenCV (<code>cv2.imread</code>) sebelum diseragamkan ukurannya.</div>
+                </article>
+
+                <article class="stage-card">
+                    <div class="stage-head">
+                        <span class="stage-step"><span class="step-num">02</span> Resize 128 × 128</span>
+                        <span class="stage-chip">128×128</span>
+                    </div>
+                    <div class="stage-media is-pixelated"><img id="img-resized" alt="Resize 128x128"></div>
+                    <div class="stage-body">Ukuran diseragamkan dengan <code>cv2.resize</code> agar panjang vektor fitur SVM selalu tetap.</div>
+                </article>
+
+                <article class="stage-card">
+                    <div class="stage-head">
+                        <span class="stage-step"><span class="step-num">03</span> Konversi Grayscale</span>
+                        <span class="stage-chip">1-CHANNEL</span>
+                    </div>
+                    <div class="stage-media is-pixelated"><img id="img-grayscale" alt="Grayscale"></div>
+                    <div class="stage-body">Konversi <code>COLOR_BGR2GRAY</code> untuk memfokuskan intensitas cahaya sebelum ekstraksi tepi HOG.</div>
+                </article>
+
+                <article class="stage-card">
+                    <div class="stage-head">
+                        <span class="stage-step"><span class="step-num">04</span> Ekstraksi Fitur HOG</span>
+                        <span class="stage-chip">1.764 FITUR</span>
+                    </div>
+                    <div class="stage-media is-pixelated"><img id="img-hog" alt="Visualisasi HOG"></div>
+                    <div class="stage-body"><code>hog(9, 16×16, 2×2)</code> menangkap arah gradien &amp; tekstur bentuk lidah api maupun gumpalan asap.</div>
+                </article>
+
+                <article class="stage-card">
+                    <div class="stage-head">
+                        <span class="stage-step"><span class="step-num">05</span> Konversi Ruang Warna HSV</span>
+                        <span class="stage-chip">H · S · V</span>
+                    </div>
+                    <div class="stage-media is-pixelated"><img id="img-hsv" alt="Ruang warna HSV"></div>
+                    <div class="stage-body"><code>COLOR_BGR2HSV</code> memisahkan warna (Hue), kepekatan (Saturation), dan kecerahan (Value).</div>
+                </article>
+
+                <article class="stage-card">
+                    <div class="stage-head">
+                        <span class="stage-step"><span class="step-num">06</span> Histogram HSV &amp; StandardScaler</span>
+                        <span class="stage-chip">512 FITUR</span>
+                    </div>
+                    <div class="stage-media">
+                        <div class="hist-wrap">
+                            <div class="hist-row"><span class="hist-label">HUE</span><div class="hist-bars" id="hist-h"></div></div>
+                            <div class="hist-row"><span class="hist-label">SAT</span><div class="hist-bars" id="hist-s"></div></div>
+                            <div class="hist-row"><span class="hist-label">VAL</span><div class="hist-bars" id="hist-v"></div></div>
+                        </div>
+                    </div>
+                    <div class="stage-body">Histogram 3D <code>8×8×8</code> (512 fitur) digabung dengan HOG (total <b>2.276</b>) lalu dinormalkan oleh <code>StandardScaler</code>.</div>
+                </article>
+            </div>
+        </section>
+
+        <!-- TAHAP 2: PREPROCESSING LOKALISASI KANDIDAT -->
+        <section class="panel" id="tahap-lokalisasi">
+            <div class="panel-heading">
+                <div>
+                    <p class="eyebrow">TAHAP 2 · DETECT.PY</p>
+                    <h2>Preprocessing Lokalisasi Kandidat (Segmentasi HSV, Morfologi, &amp; Canny)</h2>
+                </div>
+                <span class="panel-tag">REGION PROPOSAL SEBELUM VERIFIKASI SVM</span>
+            </div>
+
+            <div class="stages-grid">
+                <article class="stage-card">
+                    <div class="stage-head">
+                        <span class="stage-step"><span class="step-num">07</span> Mask Api (HSV + Morfologi)</span>
+                        <span class="stage-chip" id="chip-fire-px">0 PX</span>
+                    </div>
+                    <div class="stage-media"><img id="img-fire-mask" alt="Mask api HSV"></div>
+                    <div class="stage-body"><code>inRange((0,120,150),(35,255,255))</code> + <code>MORPH_OPEN</code> &amp; <code>MORPH_CLOSE</code> (kernel 5×5).</div>
+                </article>
+
+                <article class="stage-card">
+                    <div class="stage-head">
+                        <span class="stage-step"><span class="step-num">08</span> Mask Asap (HSV + Blur + Morfologi)</span>
+                        <span class="stage-chip" id="chip-smoke-px">0 PX</span>
+                    </div>
+                    <div class="stage-media"><img id="img-smoke-mask" alt="Mask asap HSV"></div>
+                    <div class="stage-body"><code>inRange((0,0,90),(180,70,235))</code> + <code>GaussianBlur(15×15)</code> + threshold 127 + morfologi 15×15.</div>
+                </article>
+
+                <article class="stage-card">
+                    <div class="stage-head">
+                        <span class="stage-step"><span class="step-num">09</span> Canny Edge &amp; Overlay Kandidat</span>
+                        <span class="stage-chip">CANNY 100/200</span>
+                    </div>
+                    <div class="stage-media"><img id="img-canny" alt="Canny edge overlay"></div>
+                    <div class="stage-body">Gabungan tepi <code>cv2.Canny(100,200)</code> (cyan), kandidat asap (biru), dan kandidat api (oranye).</div>
+                </article>
+            </div>
+        </section>
+
+        <!-- HASIL AKHIR & TABEL KANDIDAT -->
+        <section class="panel" id="hasil">
+            <div class="panel-heading">
+                <div>
+                    <p class="eyebrow">TAHAP 3 · KONTUR &amp; VERIFIKASI SVM</p>
+                    <h2>Segmentasi Kontur &amp; Hasil Bounding Box</h2>
+                </div>
+                <span class="panel-tag" id="scene-tag">SCENE: --</span>
+            </div>
+
+            <div class="stages-grid stages-grid-2">
+                <article class="stage-card">
+                    <div class="stage-head">
+                        <span class="stage-step"><span class="step-num">10</span> Mask Kontur Terpilih</span>
+                        <span class="stage-chip">API=ORANYE · ASAP=BIRU</span>
+                    </div>
+                    <div class="stage-media"><img id="img-seg" alt="Mask kontur tersegmentasi"></div>
+                    <div class="stage-body">Kontur dari <code>cv2.findContours</code> yang lolos filter luas minimum (api ≥ 300 px², asap ≥ 3000 px²).</div>
+                </article>
+
+                <article class="stage-card">
+                    <div class="stage-head">
+                        <span class="stage-step"><span class="step-num">11</span> Hasil Akhir Bounding Box</span>
+                        <span class="stage-chip" id="chip-final-status">--</span>
+                    </div>
+                    <div class="stage-media"><img id="img-result" alt="Hasil akhir bounding box"></div>
+                    <div class="stage-body">Setiap kandidat di-crop (+ padding 10 px), diekstrak fitur HOG+HSV, lalu diverifikasi oleh SVM.</div>
+                </article>
+            </div>
+
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>#</th>
+                            <th>Jenis Kandidat</th>
+                            <th>Luas Kontur (px²)</th>
+                            <th>Bounding Box (x, y, w, h)</th>
+                            <th>Confidence SVM</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody id="detections-body">
+                        <tr><td colspan="6" style="text-align:center;color:var(--muted);">Belum ada data.</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </main>
+
+    <footer class="footer">
+        <span><strong>JALAS.</strong> — Visualisasi Preprocessing &amp; Fitur SVM (Folder <code>svm/</code>)</span>
+        <span>Pipeline: Resize 128×128 · HOG (1764) · HSV Hist (512) · StandardScaler · SVC RBF</span>
+    </footer>
+</div>
+
+<script>
+    let lastFile = null;
+
+    function updateClock() {
+        const now = new Date();
+        document.getElementById('clock-date').textContent = now.toLocaleDateString('id-ID', {
+            weekday: 'short', day: '2-digit', month: 'short', year: 'numeric'
+        }).toUpperCase();
+        document.getElementById('clock-time').textContent = now.toLocaleTimeString('id-ID', {
+            hour: '2-digit', minute: '2-digit', second: '2-digit'
+        }) + ' WIB';
+    }
+    updateClock();
+    setInterval(updateClock, 1000);
+
+    function renderHistBars(containerId, values, color) {
+        const el = document.getElementById(containerId);
+        el.innerHTML = '';
+        values.forEach((v) => {
+            const bar = document.createElement('div');
+            bar.className = 'hist-bar';
+            bar.style.height = Math.max(6, Math.round(v * 100)) + '%';
+            bar.style.background = color;
+            el.appendChild(bar);
+        });
+    }
+
+    function applyResult(data) {
+        if (!data || !data.success) return;
+
+        document.getElementById('active-filename').textContent = (data.filename || 'GAMBAR').toUpperCase();
+        document.getElementById('stat-size').innerHTML = `${data.stats.resize_size.replace(' px', '')}<span>px</span>`;
+        document.getElementById('stat-orig').textContent = `Asli: ${data.stats.original_size}`;
+        document.getElementById('stat-hog').innerHTML = `${data.stats.hog_dim}<span>fitur</span>`;
+        document.getElementById('stat-total').innerHTML = `${data.stats.total_features}<span>fitur</span>`;
+        document.getElementById('stat-result').textContent = data.status;
+        document.getElementById('stat-time').textContent = `Waktu proses: ${data.elapsed_ms} ms`;
+
+        const dot = document.getElementById('stat-dot');
+        dot.className = 'status-dot' + (data.stats.n_fire > 0 ? ' status-dot-red' : data.stats.n_smoke > 0 ? ' status-dot-amber' : '');
+
+        document.getElementById('banner-status').textContent = data.status;
+        document.getElementById('chip-orig').textContent = data.stats.original_size;
+        document.getElementById('chip-fire-px').textContent = `${data.stats.fire_pixels.toLocaleString('id-ID')} PX (${data.stats.fire_candidates} KONTUR)`;
+        document.getElementById('chip-smoke-px').textContent = `${data.stats.smoke_pixels.toLocaleString('id-ID')} PX (${data.stats.smoke_candidates} KONTUR)`;
+        document.getElementById('chip-final-status').textContent = data.status;
+        document.getElementById('scene-tag').textContent = data.scene
+            ? `PREDIKSI SCENE UTUH: ${data.scene.toUpperCase()}`
+            : `KANDIDAT: ${data.stats.fire_candidates} API · ${data.stats.smoke_candidates} ASAP`;
+
+        document.getElementById('img-original').src = data.stages.original;
+        document.getElementById('img-resized').src = data.stages.resized;
+        document.getElementById('img-grayscale').src = data.stages.grayscale;
+        document.getElementById('img-hog').src = data.stages.hog;
+        document.getElementById('img-hsv').src = data.stages.hsv;
+        document.getElementById('img-fire-mask').src = data.stages.fire_mask;
+        document.getElementById('img-smoke-mask').src = data.stages.smoke_mask;
+        document.getElementById('img-canny').src = data.stages.canny_overlay;
+        document.getElementById('img-seg').src = data.stages.segmented;
+        document.getElementById('img-result').src = data.stages.result;
+
+        renderHistBars('hist-h', data.histograms.hue, '#ea580c');
+        renderHistBars('hist-s', data.histograms.sat, '#1f5138');
+        renderHistBars('hist-v', data.histograms.val, '#0284c7');
+
+        const tbody = document.getElementById('detections-body');
+        if (!data.detections || data.detections.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);">Tidak ada kontur kandidat yang memenuhi ambang luas minimum.</td></tr>';
+            return;
+        }
+
+        tbody.innerHTML = data.detections.map((d, idx) => {
+            const isFire = d.type.toUpperCase().includes('FIRE');
+            const typeBadge = isFire ? 'badge-fire' : 'badge-smoke';
+            const confText = d.confidence !== null ? `${d.confidence}%` : 'Belum ada model';
+            const statusHtml = d.verified === true
+                ? '<span class="badge badge-ok">TERVERIFIKASI SVM</span>'
+                : d.verified === false
+                    ? '<span class="badge badge-pending">DITOLAK SVM</span>'
+                    : '<span class="badge badge-pending">KANDIDAT HSV</span>';
+            return `<tr>
+                <td>${idx + 1}</td>
+                <td><span class="badge ${typeBadge}">${d.type}</span></td>
+                <td>${d.area.toLocaleString('id-ID')}</td>
+                <td><code>[${d.bbox.join(', ')}]</code></td>
+                <td>${confText}</td>
+                <td>${statusHtml}</td>
+            </tr>`;
+        }).join('');
+    }
+
+    async function runSample() {
+        lastFile = null;
+        const conf = document.getElementById('conf-range').value;
+        document.getElementById('banner-status').textContent = 'MEMPROSES...';
+        const res = await fetch(`/api/sample?conf_thr=${encodeURIComponent(conf)}`);
+        applyResult(await res.json());
+    }
+
+    async function runUpload(file) {
+        if (!file) return;
+        lastFile = file;
+        const form = new FormData();
+        form.append('image', file);
+        form.append('conf_thr', document.getElementById('conf-range').value);
+        document.getElementById('banner-status').textContent = 'MEMPROSES...';
+        const res = await fetch('/api/preprocess', { method: 'POST', body: form });
+        applyResult(await res.json());
+    }
+
+    const fileInput = document.getElementById('file-input');
+    const dropzone = document.getElementById('dropzone');
+    const confRange = document.getElementById('conf-range');
+    const confVal = document.getElementById('conf-val');
+
+    confRange.addEventListener('input', () => {
+        confVal.textContent = Number(confRange.value).toFixed(2);
+    });
+    fileInput.addEventListener('change', (e) => runUpload(e.target.files[0]));
+    dropzone.addEventListener('dragover', (e) => { e.preventDefault(); dropzone.classList.add('is-drag'); });
+    dropzone.addEventListener('dragleave', () => dropzone.classList.remove('is-drag'));
+    dropzone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dropzone.classList.remove('is-drag');
+        if (e.dataTransfer.files.length) runUpload(e.dataTransfer.files[0]);
+    });
+
+    document.getElementById('btn-sample').addEventListener('click', runSample);
+    document.getElementById('btn-rerun').addEventListener('click', () => lastFile ? runUpload(lastFile) : runSample());
+
+    // === LIVE CAMERA CONTROLS ===
+    let livePollTimer = null;
+    const liveStage = document.getElementById('live-stage');
+    const liveFeed = document.getElementById('live-feed');
+    const liveBadge = document.getElementById('live-badge');
+    const liveInfo = document.getElementById('live-info-text');
+    const liveCounts = document.getElementById('live-counts-text');
+    const btnLiveStart = document.getElementById('btn-live-start');
+    const btnLiveStop = document.getElementById('btn-live-stop');
+    const btnLiveSnap = document.getElementById('btn-live-snapshot');
+    const liveCamSelect = document.getElementById('live-camera-select');
+    const liveViewSelect = document.getElementById('live-view-select');
+
+    function setLiveUiRunning(running, data = {}) {
+        btnLiveStart.disabled = running;
+        btnLiveStop.disabled = !running;
+        btnLiveSnap.disabled = !running;
+        liveStage.classList.toggle('is-active', running);
+
+        if (running) {
+            liveBadge.textContent = data.status || 'LIVE';
+            liveInfo.textContent = `Status: ${data.status || 'LIVE'} · FPS: ${data.fps ?? 0} · Update: ${data.updated_at || '--:--:--'}`;
+            liveCounts.textContent = `Api: ${data.n_fire ?? 0} · Asap: ${data.n_smoke ?? 0}`;
+        } else {
+            liveFeed.removeAttribute('src');
+            liveBadge.textContent = 'OFFLINE';
+            liveInfo.textContent = data.error ? `Error: ${data.error}` : 'Status: OFFLINE · FPS: 0';
+            liveCounts.textContent = 'Api: 0 · Asap: 0';
+        }
+    }
+
+    async function pollLiveStatus() {
+        try {
+            const res = await fetch('/api/live/status', { cache: 'no-store' });
+            const data = await res.json();
+            setLiveUiRunning(Boolean(data.running), data);
+            if (!data.running && livePollTimer) {
+                clearInterval(livePollTimer);
+                livePollTimer = null;
+            }
+        } catch {
+            // ignore transient errors
+        }
+    }
+
+    btnLiveStart.addEventListener('click', async () => {
+        liveBadge.textContent = 'MEMBUKA KAMERA...';
+        btnLiveStart.disabled = true;
+        try {
+            const res = await fetch('/api/live/start', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    camera_index: Number(liveCamSelect.value),
+                    conf_thr: Number(confRange.value),
+                    view_mode: liveViewSelect.value,
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.success) {
+                setLiveUiRunning(false, { error: data.message || 'Gagal membuka kamera.' });
+                return;
+            }
+            liveFeed.src = `/api/live/stream?t=${Date.now()}`;
+            setLiveUiRunning(true, data);
+            if (livePollTimer) clearInterval(livePollTimer);
+            livePollTimer = setInterval(pollLiveStatus, 1000);
+        } catch (err) {
+            setLiveUiRunning(false, { error: String(err) });
+        }
+    });
+
+    btnLiveStop.addEventListener('click', async () => {
+        if (livePollTimer) { clearInterval(livePollTimer); livePollTimer = null; }
+        await fetch('/api/live/stop', { method: 'POST' });
+        setLiveUiRunning(false);
+    });
+
+    liveViewSelect.addEventListener('change', async () => {
+        if (!btnLiveStop.disabled) {
+            await fetch('/api/live/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ view_mode: liveViewSelect.value }),
+            });
+        }
+    });
+
+    confRange.addEventListener('change', async () => {
+        if (!btnLiveStop.disabled) {
+            await fetch('/api/live/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ conf_thr: Number(confRange.value) }),
+            });
+        }
+    });
+
+    btnLiveSnap.addEventListener('click', async () => {
+        document.getElementById('banner-status').textContent = 'MENGANALISIS FRAME...';
+        const res = await fetch('/api/live/snapshot', { method: 'POST' });
+        const data = await res.json();
+        if (data.success) {
+            applyResult(data);
+            document.getElementById('tahap-fitur').scrollIntoView({ behavior: 'smooth' });
+        }
+    });
+
+    // Muat gambar contoh otomatis saat halaman pertama dibuka
+    runSample();
+</script>
+</body>
+</html>
+
